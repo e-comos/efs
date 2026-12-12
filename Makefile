@@ -1,41 +1,57 @@
-CC = gcc
-CFLAGS = -Wall -Wextra -O2 -Iinclude
-LDFLAGS = 
+CC ?= clang
+CFLAGS ?= -Wall -Wextra -O2 -Iinclude
+PIO_CC ?= clang
+PIO_CFLAGS ?= -target x86_64-unknown-none-elf -Wall -Wextra -O2 -Iinclude -ffreestanding
+PIO_AR ?= llvm-ar
+SERVICE_CC ?= x86_64-elf-gcc
+SERVICE_OBJCOPY ?= x86_64-elf-objcopy
+ECLIB_INCLUDE ?= ../../ECLib/include
+ECLIB_LIB ?= ../../ECLib/lib
 
-SRC_COMMON = src/common/block_device.c src/common/path.c
-SRC_EFS = src/efs/efs_core.c src/efs/efs_file.c src/efs/efs_dir.c
-SRC_NEFS = src/nefs/nefs_core.c src/nefs/nefs_file.c
-SRC_WM2UD = src/wm2ud/wm2ud_core.c src/wm2ud/wm2ud_page.c
-SRC_SERVICE = src/service/file_service.c
-SRC_ALL = $(SRC_COMMON) $(SRC_EFS) $(SRC_NEFS) $(SRC_WM2UD) $(SRC_SERVICE)
+EFS_SRC = src/efs/efs.c src/efs/fs_server.c
+EFS_OBJ = $(EFS_SRC:.c=.o)
+EFS_LIB = libefs.a
+FS_SERVICE_OBJ = build/fs_server_main.o build/efs_service.o build/fs_server_service.o
+ECLIB_ARCHIVE = $(ECLIB_LIB)/libeclib.a
+FS_SERVICE_CFLAGS = -Wall -Wextra -O2 -ffreestanding -fno-builtin \
+	-fno-pie -fno-stack-protector -mno-red-zone -Iinclude -I$(ECLIB_INCLUDE)
+FS_SERVICE_LDFLAGS = -nostdlib -no-pie -Wl,-T,linker.ld -L$(ECLIB_LIB)
 
-OBJ_COMMON = $(SRC_COMMON:.c=.o)
-OBJ_EFS = $(SRC_EFS:.c=.o)
-OBJ_NEFS = $(SRC_NEFS:.c=.o)
-OBJ_WM2UD = $(SRC_WM2UD:.c=.o)
-OBJ_SERVICE = $(SRC_SERVICE:.c=.o)
-OBJ_ALL = $(OBJ_COMMON) $(OBJ_EFS) $(OBJ_NEFS) $(OBJ_WM2UD) $(OBJ_SERVICE)
+all: $(EFS_LIB) fs_server.bin
 
-TARGET_LIB = libefs.a
+$(EFS_LIB): $(EFS_OBJ)
+	$(PIO_AR) rcs $@ $^
 
-all: $(TARGET_LIB)
+src/efs/%.o: src/efs/%.c include/efs/efs.h include/efs/fs_server.h
+	$(PIO_CC) $(PIO_CFLAGS) -I$(ECLIB_INCLUDE) -c $< -o $@
 
-test_efs: tests/test_efs.c $(TARGET_LIB)
-	$(CC) $(CFLAGS) $< -L. -lefs -o $@
+build:
+	mkdir -p $@
 
-test_nefs: tests/test_nefs.c $(TARGET_LIB)
-	$(CC) $(CFLAGS) $< -L. -lefs -o $@
+build/fs_server_main.o: src/efs/fs_server_main.c | build
+	$(SERVICE_CC) $(FS_SERVICE_CFLAGS) -c $< -o $@
 
-test_wm2ud: tests/test_wm2ud.c $(TARGET_LIB)
-	$(CC) $(CFLAGS) $< -L. -lefs -o $@
+build/efs_service.o: src/efs/efs.c include/efs/efs.h | build
+	$(SERVICE_CC) $(FS_SERVICE_CFLAGS) -c $< -o $@
 
-$(TARGET_LIB): $(OBJ_ALL)
-	ar rcs $@ $^
+build/fs_server_service.o: src/efs/fs_server.c include/efs/efs.h \
+		include/efs/fs_server.h | build
+	$(SERVICE_CC) $(FS_SERVICE_CFLAGS) -c $< -o $@
 
-%.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+fs_server.elf: $(FS_SERVICE_OBJ) linker.ld $(ECLIB_ARCHIVE)
+	$(SERVICE_CC) $(FS_SERVICE_LDFLAGS) -o $@ $(FS_SERVICE_OBJ) -leclib
+
+fs_server.bin: fs_server.elf
+	$(SERVICE_OBJCOPY) -O binary $< $@
+
+test_efs_mock: tests/test_efs.c src/efs/efs.c
+	$(CC) $(CFLAGS) $^ -o $@
+
+test: test_efs_mock
+	./test_efs_mock
 
 clean:
-	rm -f $(OBJ_ALL) $(TARGET_LIB)
+	rm -f $(EFS_OBJ) $(EFS_LIB) test_efs_mock fs_server.elf fs_server.bin
+	rm -rf build
 
-.PHONY: all clean
+.PHONY: all clean test test_efs_mock
