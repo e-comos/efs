@@ -1,5 +1,6 @@
 # Prerequisites
 *.d
+/test_efs_mock
 
 # Object files
 *.o
